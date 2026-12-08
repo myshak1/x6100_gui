@@ -63,7 +63,7 @@ enum {
 };
 
 static const char *const section_title[S_COUNT] = {
-    [S_BANDS] = "Bands, frequency and channels",
+    [S_BANDS] = "Bands (also with \"band\" first: band six meters), frequency and channels",
     [S_MODES] = "Modes",
     [S_WINDOWS] = "Windows (say the name, or \"open\" and the name)",
     [S_AUDIO] = "Audio and receiving",
@@ -215,6 +215,13 @@ static char *build_list(char *raw)
                     continue;
                 }
                 if (plain && strncmp(items[j].phrase, "open ", 5) == 0) {
+                    continue;
+                }
+                /* "band forty meters" next to "forty meters" (ovcd 0.2.1):
+                 * the section title says it once */
+                if (strncmp(items[j].token, "band_", 5) == 0 &&
+                    items[j].token[5] >= '0' && items[j].token[5] <= '9' &&
+                    strncmp(items[j].phrase, "band ", 5) == 0) {
                     continue;
                 }
                 series = strcmp(items[j].token, items[i].token) != 0;
