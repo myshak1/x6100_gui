@@ -55,6 +55,7 @@ enum {
     S_WINDOWS,
     S_AUDIO,
     S_TX,
+    S_CW,
     S_DISPLAY,
     S_RADIO_LINKS,
     S_QUESTIONS,
@@ -68,6 +69,7 @@ static const char *const section_title[S_COUNT] = {
     [S_WINDOWS] = "Windows (say the name, or \"open\" and the name)",
     [S_AUDIO] = "Audio and receiving",
     [S_TX] = "Power, transmitting and VFO",
+    [S_CW] = "CW key and decoder",
     [S_DISPLAY] = "Display",
     [S_RADIO_LINKS] = "WiFi and Bluetooth",
     [S_QUESTIONS] = "Questions and help",
@@ -87,6 +89,8 @@ static const word_section_t words[] = {
     {"screenshot", S_DISPLAY}, {"wifi", S_RADIO_LINKS}, {"bt", S_RADIO_LINKS},
     {"what", S_QUESTIONS}, {"s", S_QUESTIONS},     {"battery", S_QUESTIONS},
     {"help", S_QUESTIONS}, {"cancel", S_QUESTIONS},
+    {"shift", S_AUDIO},    {"key", S_CW},          {"cw", S_CW},        {"bright", S_DISPLAY},
+    {"status", S_QUESTIONS}, {"repeat", S_QUESTIONS},
 };
 
 static int section_of(const char *token)

@@ -247,6 +247,22 @@ void voice_say_text_fmt(const char * fmt, ...) {
     pthread_create(&thread, NULL, say_thread, NULL);
 }
 
+/* What was said last, once more ("repeat", voice_cmd.c): buf still holds it. */
+void voice_say_again(void) {
+    if (!voice_enable() || buf[0] == '\0') {
+        return;
+    }
+
+    if (thread) {
+        pthread_cancel(thread);
+        pthread_join(thread, NULL);
+    }
+
+    prev[0] = '\0';    /* all of it, the words before a '|' too */
+    delay = 0;
+    pthread_create(&thread, NULL, say_thread, NULL);
+}
+
 void voice_say_freq(uint64_t freq) {
     if (!voice_enable()) {
         return;

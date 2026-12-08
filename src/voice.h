@@ -39,6 +39,7 @@ void voice_say_float(const char *prompt, float x);
 void voice_say_float2(const char *prompt, float x);
 void voice_say_text(const char *prompt, const char *x);
 void voice_say_lang();
+void voice_say_again(void);
 
 #ifdef __cplusplus
 }
