@@ -37,7 +37,7 @@ const char *voice_help_intro(void)
            "OpenVoiceCommand mic: the hand or the built-in microphone. OpenVoiceCommand load: "
            "at the first press of the key, or when the radio starts.\n"
            "Turn the MFK to go through these lines; with Voice mode on each line is read "
-           "out.\n";
+           "out, and a press of the MFK reads it again.\n";
 }
 
 /* ---- the list of commands -------------------------------------------------- */
