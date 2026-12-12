@@ -11,7 +11,7 @@
 #include "rotary.h"
 #include "encoder.h"
 
-#define VERSION "v1.3.0"
+#define VERSION "v1.4.0"
 
 
 extern rotary_t     *vol;
