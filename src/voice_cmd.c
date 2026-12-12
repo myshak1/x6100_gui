@@ -19,6 +19,10 @@
  *                  command is only its token, carried out on the radio
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE             /* pthread_timedjoin_np() (CMake sets it too) */
+#endif
+
 #include "voice_cmd.h"
 
 #include <errno.h>
@@ -34,6 +38,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -335,7 +340,6 @@ static const cmd_t cmds[] = {
     {"filter_1800",              K_CTRL_TO, CTRL_FILTER_BW, 1800, NULL, &cfg.filter.bw},
     {"filter_2400",              K_CTRL_TO, CTRL_FILTER_BW, 2400, NULL, &cfg.filter.bw},
     {"filter_2700",              K_CTRL_TO, CTRL_FILTER_BW, 2700, NULL, &cfg.filter.bw},
-    {"filter_3000",              K_CTRL_TO, CTRL_FILTER_BW, 3000, NULL, &cfg.filter.bw},
     {"shift_up",                 K_CTRL, CTRL_IF_SHIFT, 1},       /* 100 Hz */
     {"shift_down",               K_CTRL, CTRL_IF_SHIFT, -1},
     {"shift_center",             K_CTRL_TO, CTRL_IF_SHIFT, 0, &cfg.band.if_shift},
@@ -738,6 +742,27 @@ static void say_band_freq(void)
     say(buf);
 }
 
+static lv_timer_t *announce_timer;
+
+static void announce_cb(lv_timer_t *t)
+{
+    (void)t;
+    announce_timer = NULL;              /* a one-shot: LVGL deletes it */
+    say_band_freq();
+}
+
+/* The band and frequency once a digital window has taken the band key's
+ * event (as the band walk, WALK_STEP_MS later). */
+static void announce_later(void)
+{
+    if (announce_timer) {
+        lv_timer_reset(announce_timer);
+        return;
+    }
+    announce_timer = lv_timer_create(announce_cb, WALK_STEP_MS, NULL);
+    lv_timer_set_repeat_count(announce_timer, 1);
+}
+
 static void walk_stop(void)
 {
     if (walk_timer) {
@@ -807,6 +832,28 @@ static bool     forget_armed;           /* "bluetooth forget" said once */
 static uint32_t forget_when;
 
 /* `phrase`: what was said, as ovcd heard it (the answer repeats it) */
+/* Every window closed, as "close" said until none is left: the CHANNELS
+ * overlay, RTTY, the dialog. False when CHANNELS stays open (a channel
+ * being edited). */
+static bool close_windows(void)
+{
+#ifdef HAVE_CHANNELS
+    if (dialog_channels_is_open()) {
+        dialog_channels_toggle(NULL, false);
+        if (dialog_channels_is_open()) {
+            return false;
+        }
+    }
+#endif
+    if (rtty_get_state() != RTTY_OFF) {
+        main_screen_start_app(ACTION_NONE);
+        buttons_load_page_group(buttons_group_gen);
+    } else {
+        dialog_destruct();
+    }
+    return true;
+}
+
 static void run(const cmd_t *c, const char *phrase)
 {
     char buf[96];
@@ -824,7 +871,9 @@ static void run(const cmd_t *c, const char *phrase)
             }
             dialog_send(c->a ? EVENT_BAND_UP : EVENT_BAND_DOWN, NULL);
             if (digi_window() != NULL) {
-                say_band_freq();
+                /* dialog_send() only queues the event: the frequency is
+                 * still the old one now */
+                announce_later();
             } else {
                 say(phrase);
             }
@@ -901,6 +950,16 @@ static void run(const cmd_t *c, const char *phrase)
             break;
 
         case K_ACTION:
+            if (c->a == ACTION_APP_QTH || c->a == ACTION_APP_CALLSIGN) {
+                /* Their keys are on the main screen only. A text box over
+                 * an app would leave the app running with nothing to
+                 * close it (current_dialog is NULL after the box): an app
+                 * calling CQ would go on transmitting. */
+                if (!close_windows()) {
+                    say("finish editing the channel first");
+                    break;
+                }
+            }
             main_screen_action((press_action_t)c->a);
             break;
 
@@ -1532,6 +1591,7 @@ static void audio_cb(size_t n, float *x)
 static bool         mic_bt;             /* this listening uses the headset */
 static char         bt_src[96];
 static atomic_bool  bt_run;
+static atomic_bool  bt_alive;      /* a capture thread exists (mic_close() may leave one) */
 static pthread_t    bt_th;
 
 static void *bt_capture(void *arg)
@@ -1548,6 +1608,7 @@ static void *bt_capture(void *arg)
 
     if (!pa) {
         LV_LOG_ERROR("OVC: headset microphone %s: %s", (const char *)arg, pa_strerror(err));
+        atomic_store(&bt_alive, false);
         return NULL;
     }
     while (atomic_load(&bt_run)) {
@@ -1560,16 +1621,41 @@ static void *bt_capture(void *arg)
         }
     }
     pa_simple_free(pa);
+    atomic_store(&bt_alive, false);
     return NULL;
+}
+
+/* VOX is off while a command is spoken, whichever microphone listens:
+ * the radio's microphone hears the operator too, and nobody can tell
+ * what the base board's VOX does in record mode. Back as set after. */
+static bool vox_held;
+
+static void vox_hold(bool on)
+{
+    if (on && !vox_held && param_i_get(cfg.vox.on())) {
+        x6100_control_vox_set(false);
+        vox_held = true;
+    } else if (!on && vox_held) {
+        vox_held = false;
+        x6100_control_vox_set(param_i_get(cfg.vox.on()) != 0);
+    }
 }
 
 static void mic_open(void)
 {
     atomic_store(&audio_peak, 0);
+    vox_hold(true);
+    if (mic_bt && atomic_load(&bt_alive)) {
+        /* the last capture is still stuck in a read (mic_close()) */
+        mic_bt = false;
+        bt_audio_mic_end();
+    }
     if (mic_bt) {
         atomic_store(&bt_run, true);
         atomic_store(&audio_on, true);
+        atomic_store(&bt_alive, true);
         if (pthread_create(&bt_th, NULL, bt_capture, bt_src) != 0) {
+            atomic_store(&bt_alive, false);
             atomic_store(&bt_run, false);
             mic_bt = false;
             bt_audio_mic_end();
@@ -1598,9 +1684,23 @@ static void mic_open(void)
 static void mic_close(void)
 {
     atomic_store(&audio_on, false);
+    vox_hold(false);
     if (mic_bt) {
+        struct timespec ts;
+
         atomic_store(&bt_run, false);
-        pthread_join(bt_th, NULL);      /* a read is 20 ms */
+        /* A read is 20 ms; a headset that went away can leave it hanging,
+         * and this is the UI thread: wait 300 ms at most, then let the
+         * thread end by itself (bt_alive keeps the next listening off it). */
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 300 * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        if (pthread_timedjoin_np(bt_th, NULL, &ts) != 0) {
+            pthread_detach(bt_th);
+        }
         mic_bt = false;
         bt_audio_mic_end();             /* the headphones play again */
         return;
@@ -1641,6 +1741,7 @@ static void finish(const char *why)
         state = V_READY;
         listen_gen++;                   /* a start beep still playing won't open the mic */
     }
+    voice_hold(false);                  /* the answer may be spoken */
     if (why) {
         msg_update_text_fmt("#FFA040 OVC: %s", why);
         if (radio_get_state() == RADIO_RX) {    /* nothing to the modulator */
@@ -1687,6 +1788,9 @@ static void listen_start(void)
     heard_any = false;
     send_byte('S');
     stop_timer();
+    /* Speech under way ends now: at its end it would switch the
+     * microphone path off under the command (AUDIO_PLAY_OFF). */
+    voice_hold(true);
     state = V_BEEP;
     listen_gen++;
     msg_update_text_fmt("#00FF80 OVC: listening...");
@@ -1943,6 +2047,8 @@ static bool start_helper(void)
 }
 
 /* "ovcd --list TOKENS": no model is loaded, so it answers at once. */
+#define LIST_TIMEOUT_MS 3000
+
 static char *run_list(const vosk_paths_t *v)
 {
     int     out[2];
@@ -1978,12 +2084,35 @@ static char *run_list(const vosk_paths_t *v)
         close(out[0]);
         return NULL;
     }
-    for (;;) {
-        ssize_t r;
+    /* This runs on the UI thread (Settings > Voice): 3 s at most. ovcd
+     * prints its list without loading the model, in well under that. */
+    uint32_t t0 = lv_tick_get();
+    bool     late = false;
 
+    for (;;) {
+        struct pollfd pfd = {.fd = out[0], .events = POLLIN};
+        int32_t       left = LIST_TIMEOUT_MS - (int32_t)lv_tick_elaps(t0);
+        ssize_t       r;
+        int           pr;
+
+        if (left <= 0 || (pr = poll(&pfd, 1, left)) == 0) {
+            late = true;
+            break;
+        }
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
         if (len + 4096 + 1 > cap) {
+            char *nb = realloc(buf, cap ? cap * 2 : 16384);
+
+            if (!nb) {
+                break;
+            }
+            buf = nb;
             cap = cap ? cap * 2 : 16384;
-            buf = realloc(buf, cap);
         }
         r = read(out[0], buf + len, cap - len - 1);
         if (r < 0 && errno == EINTR) {
@@ -1995,7 +2124,15 @@ static char *run_list(const vosk_paths_t *v)
         len += (size_t)r;
     }
     close(out[0]);
+    if (late) {
+        LV_LOG_ERROR("OVC: ovcd --list took longer than %d ms", LIST_TIMEOUT_MS);
+        kill(pid, SIGKILL);
+    }
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    if (late) {
+        free(buf);
+        return NULL;
     }
     if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || len == 0) {
         free(buf);
@@ -2103,5 +2240,5 @@ char *voice_cmd_list(void)
 {
     vosk_paths_t v;
 
-    return find_vosk(&v) ? run_list(&v) : NULL;
+    return find_vosk(&v) ? run_list(&v) : NULL;     /* voice_help.c keeps it */
 }

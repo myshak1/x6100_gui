@@ -38,6 +38,11 @@ extern "C" {
 
 using namespace RHVoice;
 
+/* OpenVoiceCommand listening (voice_hold()): no speech, the one under way
+ * stopped at its next block of samples (play_speech() returns false). */
+static volatile bool                hold = false;
+static volatile bool                stop_req = false;
+
 class audio_player: public client {
 public:
     explicit audio_player(const char *device);
@@ -61,6 +66,9 @@ audio_player::audio_player(const char *device) {
 }
 
 bool audio_player::play_speech(const short* buf, std::size_t count) {
+    if (stop_req) {
+        return false;                   /* RHVoice stops the document */
+    }
     try {
         stream.write(buf, count);
         return true;
@@ -147,7 +155,9 @@ static void * say_thread(void *arg) {
             audio_set_play_mode(AUDIO_PLAY_ON);
         }
         doc->synthesize();
-        player.finish();
+        if (!stop_req) {
+            player.finish();
+        }
         if (!bt) {
             audio_set_play_mode(AUDIO_PLAY_OFF);
         }
@@ -190,7 +200,7 @@ void voice_change_mode() {
 }
 
 bool voice_enable() {
-    if (run || recorder_is_on()) {
+    if (run || hold || recorder_is_on()) {
         return false;
     }
 
@@ -212,6 +222,18 @@ bool voice_enable() {
     return false;
 }
 
+/* The previous speech thread, ended: one still in its delay is cancelled
+ * (it has not touched the audio yet); one speaking is never cancelled
+ * here, voice_enable() refuses while it runs. Every thread is joined
+ * once, so none is left behind. */
+static void end_thread(void) {
+    if (thread) {
+        pthread_cancel(thread);
+        pthread_join(thread, NULL);
+        thread = 0;
+    }
+}
+
 void voice_delay_say_text_fmt(const char * fmt, ...) {
     if (!voice_enable()) {
         return;
@@ -219,14 +241,11 @@ void voice_delay_say_text_fmt(const char * fmt, ...) {
 
     va_list args;
 
+    end_thread();
+
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-
-    if (thread) {
-        pthread_cancel(thread);
-        pthread_join(thread, NULL);
-    }
 
     delay = 1000000;
     pthread_create(&thread, NULL, say_thread, NULL);
@@ -238,6 +257,10 @@ void voice_say_text_fmt(const char * fmt, ...) {
     }
 
     va_list args;
+
+    /* A knob's delayed answer (voice_delay_say_text_fmt()) still waiting
+     * goes: two threads would speak over each other. */
+    end_thread();
 
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
@@ -253,14 +276,32 @@ void voice_say_again(void) {
         return;
     }
 
-    if (thread) {
-        pthread_cancel(thread);
-        pthread_join(thread, NULL);
-    }
+    end_thread();
 
     prev[0] = '\0';    /* all of it, the words before a '|' too */
     delay = 0;
     pthread_create(&thread, NULL, say_thread, NULL);
+}
+
+/* OpenVoiceCommand listens (on) or is done (off). On: the speech under
+ * way stops at its next block of samples and ends as usual (the audio
+ * mode back, the headphones' pause given back), so it can't switch the
+ * microphone off under the command; nothing new is said until off. */
+void voice_hold(bool on) {
+    hold = on;
+    if (!on) {
+        return;
+    }
+    if (thread) {
+        if (!run) {
+            end_thread();               /* still in its delay */
+        } else {
+            stop_req = true;
+            pthread_join(thread, NULL);
+            thread = 0;
+            stop_req = false;
+        }
+    }
 }
 
 void voice_say_freq(uint64_t freq) {
@@ -272,17 +313,14 @@ void voice_say_freq(uint64_t freq) {
 
     split_freq(freq, &mhz, &khz, &hz);
 
+    end_thread();
+
     if (hz) {
         snprintf(buf, sizeof(buf), "%i.|%i.%i", mhz, khz, hz);
     } else if (khz) {
         snprintf(buf, sizeof(buf), "%i.|%i", mhz, khz);
     } else {
         snprintf(buf, sizeof(buf), "%i", mhz);
-    }
-
-    if (thread) {
-        pthread_cancel(thread);
-        pthread_join(thread, NULL);
     }
 
     delay = 1000000;

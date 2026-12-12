@@ -96,10 +96,44 @@ static void ovc_label(SettingsPage &page, const char *text) {
     lv_obj_set_style_text_letter_space(obj, -1, 0);
 }
 
+/* A line is read a moment after it takes the focus, if it still has it.
+ * Leaving the page deletes its objects one by one, and each deleted
+ * focused object hands the focus on: read at once, the lines it lands
+ * on would be read out while the page goes. */
+static lv_obj_t   *say_obj;
+static lv_timer_t *say_timer;
+
+static void say_focused_cb(lv_timer_t *t) {
+    (void)t;
+    say_timer = nullptr;                /* a one-shot: LVGL deletes it */
+    if (say_obj && lv_obj_is_valid(say_obj) && lv_obj_has_state(say_obj, LV_STATE_FOCUSED)) {
+        if (lv_obj_check_type(say_obj, &lv_label_class)) {
+            voice_say_text_fmt("%s", lv_label_get_text(say_obj));
+        } else {
+            voice_say_text_fmt("Press and speak");
+        }
+    }
+    say_obj = nullptr;
+}
+
+static void say_later(lv_obj_t *obj) {
+    say_obj = obj;
+    if (say_timer) {
+        lv_timer_reset(say_timer);
+    } else {
+        say_timer = lv_timer_create(say_focused_cb, 150, nullptr);
+        lv_timer_set_repeat_count(say_timer, 1);
+    }
+}
+
 static void say_line_cb(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);
 
-    voice_say_text_fmt("%s", lv_label_get_text(obj));
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        voice_say_text_fmt("%s", lv_label_get_text(obj));   /* a press: at once */
+    } else {
+        say_later(obj);
+    }
 }
 
 static void speak_cb(lv_event_t *e) {
@@ -108,8 +142,7 @@ static void speak_cb(lv_event_t *e) {
 }
 
 static void say_speak_cb(lv_event_t *e) {
-    (void)e;
-    voice_say_text_fmt("Press and speak");
+    say_later(lv_event_get_target(e));
 }
 
 static void status_cb(lv_timer_t *t) {

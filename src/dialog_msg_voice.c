@@ -15,6 +15,7 @@
 #include <sndfile.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 #include <aether_radio/x6100_control/control.h>
 
@@ -55,6 +56,7 @@ static SNDFILE              *file = NULL;
 
 static char                 *prev_filename;
 static pthread_t            thread;
+static atomic_bool          play_bt_held;   /* a preview holds the headphones' pause */
 static int16_t              samples_buf[BUF_SIZE];
 
 static void construct_cb(lv_obj_t *parent);
@@ -315,8 +317,11 @@ static void * play_thread(void *arg) {
     bool bt = bt_audio_playback_begin(bt_sink, sizeof(bt_sink));
 
     if (bt) {
+        atomic_store(&play_bt_held, true);
         play_item(bt_sink);
-        bt_audio_playback_end();
+        if (atomic_exchange(&play_bt_held, false)) {
+            bt_audio_playback_end();
+        }
     } else {
         audio_set_play_mode(AUDIO_PLAY_ON);
         play_item(NULL);
@@ -465,11 +470,16 @@ static void construct_cb(lv_obj_t *parent) {
 
 static void destruct_cb() {
     audio_set_play_mode(AUDIO_PLAY_OFF);
-    bt_audio_playback_end();
 
     if (beacon == VOICE_BEACON_IDLE) {
         pthread_cancel(thread);
         pthread_join(thread, NULL);
+    }
+    /* The headphones' pause, only if a preview cancelled above still held
+     * it: bt_audio.c counts them, and one given back twice would take
+     * another's (OpenVoiceCommand's, the TTS's). */
+    if (atomic_exchange(&play_bt_held, false)) {
+        bt_audio_playback_end();
     }
 
     if (state == MSG_VOICE_RECORD) {
